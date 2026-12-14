@@ -56,3 +56,35 @@ def test_group_center():
     m = F.group_matrix(ids)
     x = np.array([1.0, 3.0, 2.0, 4.0, 6.0])
     np.testing.assert_allclose(F.center(x, ids, m), [-1, 1, -2, 0, 2])
+
+
+class _Data:
+    """Minimal stand-in for ``Dataset``: equal yields within each prefecture-year."""
+
+    def __init__(self, years, prefecture_ids, prefecture_yields):
+        self.years, self.prefecture_ids = np.asarray(years), np.asarray(prefecture_ids)
+        self.counts = np.bincount(self.prefecture_ids, minlength=4)
+        self.yields = np.asarray(prefecture_yields)[:, self.prefecture_ids]
+
+    def index(self, year):
+        return int(year - self.years[0])
+
+
+def test_forward_weight_selection_recovers_grid_point():
+    from hwsf.training.origin import DEVELOPMENT_POINT, DEVELOPMENT_WEIGHTS, OriginRecord, select_weights
+    rng = np.random.default_rng(3)
+    years = list(range(2012, 2018))
+    pid = np.array([0, 0, 1, 1, 1, 2, 2, 2, 2, 3, 3])
+    records, truth = {}, []
+    for y in years:
+        p, q, d = rng.normal(530, 20, (6, 4)), rng.normal(530, 20, (6, 4)), rng.normal(0, 5, (6, 4))
+        c = float(rng.normal(0, 5))
+        records[y] = OriginRecord(year=y, annual=p, fixed_filter=q, weather_forecast=d, sst_index=c,
+                                  base_level=p, local_representation=None, reference_representation=None,
+                                  weighted_deviation=None, base_deviation=None)
+        truth.append(0.75 * p.mean(0) + 0.25 * q.mean(0) + 0.5 * d.mean(0) + 0.0 * c)
+    data = _Data(years, pid, truth)
+    point, weights = select_weights(data, records, 2017)
+    assert point == (1.0, 0.5, 0.0) and weights == (0.75, 0.25, 0.5, 0.0)
+    # Fewer than three earlier origins: development weights.
+    assert select_weights(data, records, 2014) == (DEVELOPMENT_POINT, DEVELOPMENT_WEIGHTS)

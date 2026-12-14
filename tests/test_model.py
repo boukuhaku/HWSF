@@ -98,3 +98,16 @@ def test_metrics_and_decomposition():
     m = metrics(frame.y_true, frame.estimate)
     d = mse_decomposition(frame)
     assert d["prefecture_year"] + d["municipal"] == pytest.approx(m["rmse"] ** 2)
+
+
+def test_checkpoint_weights_of_eq6(tmp_path):
+    model = HWSF(PREFS)
+    model.mu0_weights.copy_(torch.tensor([0.75, 0.25, 0.5, 0.0], dtype=torch.float64))
+    municipalities = [(p, str(k)) for k, p in enumerate(PREFS)]
+    model.save_checkpoint(tmp_path / "strict.pt", municipalities)
+    assert HWSF.from_checkpoint(tmp_path / "strict.pt").mu0_weights.tolist() == [0.75, 0.25, 0.5, 0.0]
+    # Checkpoints without the buffer (release v1.0.0) load with the weights of the development configuration.
+    ck = torch.load(tmp_path / "strict.pt", weights_only=True)
+    del ck["state_dict"]["mu0_weights"]
+    torch.save(ck, tmp_path / "development.pt")
+    assert HWSF.from_checkpoint(tmp_path / "development.pt").mu0_weights.tolist() == [0.875, 0.125, 0.25, 0.75]

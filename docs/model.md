@@ -37,7 +37,7 @@ network parameters.
 | fixed-filter prediction $p^{\mathrm{fil}}_{ct}$: six banks of 768 fixed random temporal filters (seeds 8701–8706) on prefecture-mean standardized weather; monthly maxima and positive proportions (6208 values) plus the 16 prefecture-mean regional features; ridge regression | `calibration.FixedFilterRegression`, `calibration.make_filter_bank` |
 | weather-and-forecast correction $c^{\mathrm{wf}}_{ct}$: six weather summaries and four forecast fields, prefecture-centered; ridge regression | `calibration.WeatherForecastCorrection` |
 | SST-index correction $c^{\mathrm{SST}}_{t}$: 30 SST-index values; ridge regression fitted to official prefecture yields with 20 NASA POWER weather means that are used only during fitting | `calibration.SSTIndexCorrection` |
-| base prefecture yield $\mu^0_{ct}=0.875p^{\mathrm{ann}}_{ct}+0.125p^{\mathrm{fil}}_{ct}+0.25c^{\mathrm{wf}}_{ct}+0.75c^{\mathrm{SST}}_{t}$ | `HWSF.predict` |
+| base prefecture yield $\mu^0_{ct}=a_{\mathrm{ann}}p^{\mathrm{ann}}_{ct}+a_{\mathrm{fil}}p^{\mathrm{fil}}_{ct}+a_{\mathrm{wf}}c^{\mathrm{wf}}_{ct}+a_{\mathrm{SST}}c^{\mathrm{SST}}_{t}$ (weights in `HWSF.mu0_weights`; development configuration 0.875, 0.125, 0.25, 0.75) | `HWSF.predict` |
 
 ## Municipal features
 

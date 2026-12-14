@@ -4,8 +4,12 @@
 year. ``HWSF.predict`` maps ``TargetYearInputs`` to municipal estimates and their components:
 
     y_hat[i] = mu_hat[c] + d_hat[i],   mean_i d_hat[i] = 0 within each prefecture-year            (eq. 5)
-    mu0      = 0.875 p_ann + 0.125 p_fil + 0.25 c_wf + 0.75 c_SST                                (eq. 6)
+    mu0      = a_ann p_ann + a_fil p_fil + a_wf c_wf + a_SST c_SST                               (eq. 6)
     mu_hat   = mu0 + u + v,   d_hat = d0 + q,   q = a - prefecture mean of a                     (eqs. 7-8)
+
+The weights (a_ann, a_fil, a_wf, a_SST) of eq. (6) are stored in the buffer ``mu0_weights``. Under the strict forward
+protocol they are selected for each target year from the records of earlier years (``hwsf.training.select_weights``);
+the development configuration uses 0.875, 0.125, 0.25, and 0.75.
 """
 import numpy as np
 import torch
@@ -17,6 +21,8 @@ from .constants import (CLIP, LOCAL_WEATHER_CHANNELS, N_CORRECTION_INITIALIZATIO
                         N_WEATHER_MEMBERS, PREFECTURES, STATE_SCALE, WEIGHT_ANNUAL, WEIGHT_FIXED_FILTER,
                         WEIGHT_SST_INDEX, WEIGHT_WEATHER_FORECAST)
 from .data import calendar_encoding, summary_windows
+
+DEVELOPMENT_WEIGHTS = (WEIGHT_ANNUAL, WEIGHT_FIXED_FILTER, WEIGHT_WEATHER_FORECAST, WEIGHT_SST_INDEX)
 from .nn.networks import (HistoryNetwork, RegionalNetwork, ResidualMLP, SSTEncoder, WeatherNetwork)
 
 
@@ -84,6 +90,8 @@ class HWSF(nn.Module):
         self.register_buffer("ocean_fraction", torch.zeros(10, 36, dtype=torch.float64))
         self.register_buffer("sst_feature_mean", torch.zeros(N_SST_REPLICAS, 16, dtype=torch.float64))
         self.register_buffer("sst_feature_scale", torch.ones(N_SST_REPLICAS, 16, dtype=torch.float64))
+        # Weights of p_ann, p_fil, c_wf, and c_SST in eq. (6) for this target year.
+        self.register_buffer("mu0_weights", torch.tensor(DEVELOPMENT_WEIGHTS, dtype=torch.float64))
         self.sst_index = SSTIndexCorrection()
         self.sst_encoders = nn.ModuleList(SSTEncoder() for _ in range(N_SST_REPLICAS))
         self.members = nn.ModuleList(Member(n_regional_inputs, n_pref) for _ in range(N_WEATHER_MEMBERS))
@@ -102,7 +110,10 @@ class HWSF(nn.Module):
         except the float64 regional network), which reproduces the published estimates."""
         ck = torch.load(path, map_location=device, weights_only=True)
         model = cls([p for p, _ in ck["municipalities"]])
-        model.load_state_dict(ck["state_dict"])
+        state = dict(ck["state_dict"])
+        # Checkpoints of release v1.0.0 (development configuration) do not store the weights of eq. (6).
+        state.setdefault("mu0_weights", torch.tensor(DEVELOPMENT_WEIGHTS, dtype=torch.float64))
+        model.load_state_dict(state)
         model.municipalities = [tuple(m) for m in ck["municipalities"]]
         return model.double().to(device).eval()
 
@@ -189,9 +200,10 @@ class HWSF(nn.Module):
         index_std = _clip((indices - self.index_mean) / self.index_scale)
         age = torch.tensor([-1.0, 0.0, 1.0], dtype=f64, device=dev)
 
+        w_ann, w_fil, w_wf, w_sst = (float(v) for v in self.mu0_weights.tolist())          # eq. (6)
         parts = []
         for member in self.members:
-            reg_in = (t(inputs.regional_inputs) - member.regional_mean) / member.regional_scale
+            reg_in =(t(inputs.regional_inputs) - member.regional_mean) / member.regional_scale
             reg, g = member.regional(reg_in)
             reg = reg.float().double()                                                        # n, 16
             ls, lm = self.yield_scale, self.yield_mean
@@ -203,8 +215,8 @@ class HWSF(nn.Module):
             reg_p = torch.stack([reg.float()[ids == j].mean(0) for j in range(len(PREFECTURES))]).double()
             p_fil = member.fixed_filter(bank_features, reg_p, self._mean(g, 0))
             c_wf = member.weather_forecast(environment)
-            mu0 = WEIGHT_ANNUAL * p_ann + WEIGHT_FIXED_FILTER * p_fil + WEIGHT_WEATHER_FORECAST * c_wf + \
-                WEIGHT_SST_INDEX * c_sst[:, None]
+            mu0 = w_ann * p_ann + w_fil * p_fil + w_wf * c_wf + \
+                w_sst * c_sst[:, None]
             # Local-weather network and the learned history correction -> base municipal deviation d0.
             lh, lq = member.local(local_x.reshape(s * n, N_DAYS, 8), reg.repeat(s, 1))
             lh, lq = lh.reshape(s, n, 16), lq.reshape(s, n)
@@ -232,8 +244,8 @@ class HWSF(nn.Module):
         estimates, levels, deviations = [], [], []
         for member, p in zip(self.members, parts):
             # Eight prediction-state features (Supplementary Section S5), divided by 20 and clipped.
-            state = torch.stack([p["mu0"] - member.level_center, WEIGHT_FIXED_FILTER * (p["p_fil"] - p["p_ann"]),
-                                 WEIGHT_WEATHER_FORECAST * p["c_wf"], (WEIGHT_SST_INDEX * c_sst)[:, None].expand(-1, len(PREFECTURES)),
+            state = torch.stack([p["mu0"] - member.level_center, w_fil * (p["p_fil"] - p["p_ann"]),
+                                 w_wf * p["c_wf"], (w_sst * c_sst)[:, None].expand(-1, len(PREFECTURES)),
                                  p["mu0"] - all_mu0.mean(1), all_mu0.std(1, correction=0),
                                  all_mu0[:, half:].mean(1) - all_mu0[:, :half].mean(1), all_ann.std(1, correction=0)], 2)
             state = _clip(state / STATE_SCALE)
